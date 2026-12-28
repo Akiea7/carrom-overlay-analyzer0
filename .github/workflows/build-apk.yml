@@ -1,0 +1,64 @@
+name: Build Debug APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "main" ]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v3
+
+      - name: Ensure Gradle Wrapper
+        run: |
+          if [ ! -f gradlew ]; then
+            gradle wrapper --gradle-version 8.7 --distribution-type bin
+          fi
+          chmod +x gradlew
+
+      - name: Setup OpenCV
+        run: |
+          set -e
+          sudo apt-get update && sudo apt-get install -y unzip
+          cd /tmp
+          echo "Downloading OpenCV SDK (242MB)..."
+          curl -fL --retry 5 --retry-delay 10 --retry-all-errors \
+            -A "Mozilla/5.0 (X11; Linux x86_64)" \
+            -o opencv.zip \
+            "https://github.com/opencv/opencv/releases/download/4.9.0/opencv-4.9.0-android-sdk.zip"
+          SIZE=$(stat -c%s opencv.zip)
+          echo "Downloaded size: $SIZE bytes"
+          if [ "$SIZE" -lt 100000000 ]; then
+            echo "ERROR: file too small"
+            exit 1
+          fi
+          unzip -q opencv.zip
+          SDK_DIR=$(find /tmp -maxdepth 3 -type d -name "sdk" | head -1)
+          echo "SDK_DIR=$SDK_DIR"
+          DEST="$GITHUB_WORKSPACE/app/src/main"
+          JAVA_SRC=$(find "$SDK_DIR" -maxdepth 3 -type d -path "*/java/src" | head -1)
+          mkdir -p "$DEST/java/org"
+          cp -r "$JAVA_SRC/org/opencv" "$DEST/java/org/"
+          cd "$DEST/java/org/opencv/android"
+          find . -type f ! -name "OpenCVLoader.java" ! -name "Utils.java" ! -name "StaticHelper.java" -delete
+          mkdir -p "$DEST/jniLibs"
+          cp -r "$SDK_DIR/native/libs/arm64-v8a" "$DEST/jniLibs/"
+          cp -r "$SDK_DIR/native/libs/armeabi-v7a" "$DEST/jniLibs/"
+          echo "=== Done ==="
+          ls "$DEST/jniLibs/arm64-v8a" | head
+          ls "$DEST/java/org/opencv/android/"
+
+      - name: Build APK
+        run: ./gradlew assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
