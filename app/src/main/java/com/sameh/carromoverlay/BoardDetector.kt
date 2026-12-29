@@ -125,7 +125,7 @@ object BoardDetector {
                 val area = Imgproc.contourArea(c)
                 if (area < minArea) return@mapNotNull null
                 val r = Imgproc.boundingRect(c)
-                val aspect = r.width.toFloat() / r.height.toFloat().coerceAtLeast(1)
+                val aspect = r.width.toFloat() / r.height.toFloat().coerceAtLeast(1f)
                 if (aspect !in 0.72f..1.28f) return@mapNotNull null
                 r to area
             }.sortedByDescending { it.second }
