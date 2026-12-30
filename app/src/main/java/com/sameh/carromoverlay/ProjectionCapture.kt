@@ -16,7 +16,8 @@ class ProjectionCapture(
     private val width: Int,
     private val height: Int,
     private val dpi: Int,
-    private val onProjectionStopped: (() -> Unit)? = null
+    private val onProjectionStopped: (() -> Unit)? = null,
+    private val onStateChanged: ((String) -> Unit)? = null
 ) {
 
     companion object {
@@ -43,29 +44,34 @@ class ProjectionCapture(
     var frameCount: Long = 0L
         private set
 
-    private fun updateState(state: String) {
-        lastState = state
-        Log.d(TAG, state)
+    private fun setState(value: String) {
+        lastState = value
+
+        try {
+            onStateChanged?.invoke(value)
+        } catch (t: Throwable) {
+            Log.e(TAG, "State callback failed", t)
+        }
     }
 
     private val projectionCallback =
         object : MediaProjection.Callback() {
 
             override fun onStop() {
-                updateState("PROJ_STOPPED")
+                setState("PROJ_STOPPED")
 
                 try {
                     virtualDisplay?.release()
-                } catch (e: Exception) {
-                    Log.e(TAG, "VirtualDisplay release failed", e)
+                } catch (t: Throwable) {
+                    Log.e(TAG, "Display release failed", t)
                 }
 
                 virtualDisplay = null
 
                 try {
                     onProjectionStopped?.invoke()
-                } catch (e: Exception) {
-                    Log.e(TAG, "Projection stop callback failed", e)
+                } catch (t: Throwable) {
+                    Log.e(TAG, "Stop callback failed", t)
                 }
             }
         }
@@ -73,7 +79,7 @@ class ProjectionCapture(
     fun start(onFrameReady: (ImageReader) -> Unit) {
 
         if (width <= 0 || height <= 0 || dpi <= 0) {
-            updateState("BAD_SIZE")
+            setState("BAD_SIZE:${width}x$height/$dpi")
             return
         }
 
@@ -101,15 +107,16 @@ class ProjectionCapture(
                 { imageReader ->
 
                     frameCount++
-                    updateState("FRAME:$frameCount")
+                    setState("FRAME:$frameCount")
 
                     try {
                         onFrameReady(imageReader)
-                    } catch (e: Exception) {
-                        updateState(
-                            "FRAME_ERR:${e.javaClass.simpleName}"
+                    } catch (t: Throwable) {
+                        setState(
+                            "FRAME_ERR:${t.javaClass.simpleName}"
                         )
-                        Log.e(TAG, "Frame processing failed", e)
+
+                        Log.e(TAG, "Frame callback failed", t)
                     }
                 },
                 captureHandler
@@ -129,14 +136,14 @@ class ProjectionCapture(
             )
 
             if (virtualDisplay == null) {
-                updateState("VD_NULL")
+                setState("VD_NULL")
             } else {
-                updateState("VD_OK:${width}x${height}")
+                setState("VD_OK:${width}x$height")
             }
 
-        } catch (e: Exception) {
-            updateState("START_ERR:${e.javaClass.simpleName}")
-            Log.e(TAG, "Capture start failed", e)
+        } catch (t: Throwable) {
+            setState("VD_ERR:${t.javaClass.simpleName}")
+            Log.e(TAG, "Capture start failed", t)
         }
     }
 
@@ -156,7 +163,7 @@ class ProjectionCapture(
                 captureHandler
             )
 
-            updateState(
+            setState(
                 if (virtualDisplay == null) {
                     "VD_NULL"
                 } else {
@@ -164,9 +171,9 @@ class ProjectionCapture(
                 }
             )
 
-        } catch (e: Exception) {
-            updateState("SURFACE_ERR:${e.javaClass.simpleName}")
-            Log.e(TAG, "setSurface failed", e)
+        } catch (t: Throwable) {
+            setState("VD_RESET_ERR:${t.javaClass.simpleName}")
+            Log.e(TAG, "setSurface failed", t)
         }
     }
 
@@ -174,8 +181,8 @@ class ProjectionCapture(
 
         try {
             virtualDisplay?.release()
-        } catch (e: Exception) {
-            Log.e(TAG, "Display release failed", e)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Display release failed", t)
         }
 
         virtualDisplay = null
@@ -183,15 +190,15 @@ class ProjectionCapture(
         try {
             reader.setOnImageAvailableListener(null, null)
             reader.close()
-        } catch (e: Exception) {
-            Log.e(TAG, "Reader close failed", e)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Reader close failed", t)
         }
 
         if (callbackRegistered) {
             try {
                 projection.unregisterCallback(projectionCallback)
-            } catch (e: Exception) {
-                Log.e(TAG, "Callback unregister failed", e)
+            } catch (t: Throwable) {
+                Log.e(TAG, "Callback unregister failed", t)
             }
 
             callbackRegistered = false
@@ -199,8 +206,8 @@ class ProjectionCapture(
 
         try {
             captureThread?.quitSafely()
-        } catch (e: Exception) {
-            Log.e(TAG, "Thread stop failed", e)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Thread stop failed", t)
         }
 
         captureThread = null
@@ -208,10 +215,10 @@ class ProjectionCapture(
 
         try {
             projection.stop()
-        } catch (e: Exception) {
-            Log.e(TAG, "Projection stop failed", e)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Projection stop failed", t)
         }
 
-        updateState("STOPPED")
+        setState("STOPPED")
     }
 }
