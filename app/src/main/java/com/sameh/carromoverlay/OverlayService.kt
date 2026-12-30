@@ -105,6 +105,17 @@ class OverlayService : Service() {
                         renderer?.detectorStatus = "AI: PROJ_STOPPED"
                         renderer?.invalidate()
                     }
+                },
+                onStateChanged = { state ->
+                    mainHandler.post {
+                        // Keep capture diagnostics visible instead of leaving the initial WAIT label.
+                        if (state.startsWith("VD_") || state.startsWith("BAD_") ||
+                            state.startsWith("CALLBACK_") || state.startsWith("FRAME_ERR") ||
+                            state == "PROJ_STOPPED" || state == "STOPPED") {
+                            renderer?.detectorStatus = "AI: $state"
+                            renderer?.invalidate()
+                        }
+                    }
                 }
             ).also { cap ->
                 cap.start { reader ->
@@ -113,11 +124,36 @@ class OverlayService : Service() {
                         reader.acquireLatestImage()?.close()
                         return@start
                     }
-                    val image = reader.acquireLatestImage() ?: return@start
+                    val image = reader.acquireLatestImage()
+                    if (image == null) {
+                        mainHandler.post {
+                            renderer?.detectorStatus = "AI: FRAME_EMPTY"
+                            renderer?.invalidate()
+                        }
+                        return@start
+                    }
                     lastDetectMs = now
                     isDetecting = true
+                    mainHandler.post {
+                        // This proves that MediaProjection is delivering frames.
+                        if (renderer?.detectorStatus == "AI: WAIT" || renderer?.detectorStatus?.startsWith("AI: VD_") == true) {
+                            renderer?.detectorStatus = "AI: FRAME_RECEIVED"
+                            renderer?.invalidate()
+                        }
+                    }
                     workerHandler.post {
-                        try { processFrame(image) } finally { image.close(); isDetecting = false }
+                        try {
+                            processFrame(image)
+                        } catch (t: Throwable) {
+                            android.util.Log.e("CarromOverlay", "processFrame failed", t)
+                            mainHandler.post {
+                                renderer?.detectorStatus = "AI: PROCESS_ERR:${t.javaClass.simpleName}"
+                                renderer?.invalidate()
+                            }
+                        } finally {
+                            try { image.close() } catch (_: Throwable) {}
+                            isDetecting = false
+                        }
                     }
                 }
                 mainHandler.post {
