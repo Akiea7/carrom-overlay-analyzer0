@@ -69,11 +69,21 @@ class OverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        if (!org.opencv.android.OpenCVLoader.initDebug()) {
-            android.util.Log.e("OpenCV", "فشل تحميل OpenCV")
-        } else {
-            android.util.Log.d("OpenCV", "تم تحميل OpenCV بنجاح")
-        }
+        try {
+    val loaded = org.opencv.android.OpenCVLoader.initDebug()
+
+    android.util.Log.e(
+        "OpenCV",
+        if (loaded) "OPENCV_NATIVE_OK" else "OPENCV_NATIVE_FAILED"
+    )
+
+    renderer?.detectorStatus =
+        if (loaded) "AI: OPENCV_NATIVE_OK"
+        else "AI: OPENCV_NATIVE_FAILED"
+
+} catch (t: Throwable) {
+    android.util.Log.e("OpenCV", "Native loading failed", t)
+}
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         startForeground(101, buildNotification())
         addOverlayCanvas()
