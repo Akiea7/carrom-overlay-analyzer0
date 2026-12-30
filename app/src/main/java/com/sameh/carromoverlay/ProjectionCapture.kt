@@ -1,4 +1,4 @@
-package com.sameh.carromoverlay
+
 package com.sameh.carromoverlay
 
 import android.graphics.PixelFormat
@@ -8,18 +8,28 @@ import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.os.Handler
 import android.os.HandlerThread
-import android.view.Surface
 import android.util.Log
+import android.view.Surface
 
 class ProjectionCapture(
     private val projection: MediaProjection,
     private val width: Int,
     private val height: Int,
     private val dpi: Int,
-    private val onProjectionStopped: (() -> Unit)? = null,
-    private val onStateChanged: ((String) -> Unit)? = null
+    private val onProjectionStopped: (() -> Unit)? = null
 ) {
-    private val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 3)
+
+    companion object {
+        private const val TAG = "CarromCapture"
+    }
+
+    private val reader = ImageReader.newInstance(
+        width,
+        height,
+        PixelFormat.RGBA_8888,
+        3
+    )
+
     private var virtualDisplay: VirtualDisplay? = null
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
@@ -33,61 +43,80 @@ class ProjectionCapture(
     var frameCount: Long = 0L
         private set
 
-    private fun setState(value: String) {
-        lastState = value
-        try {
-            onStateChanged?.invoke(value)
-        } catch (t: Throwable) {
-            Log.e("CarromCapture", "State callback failed", t)
-        }
+    private fun updateState(state: String) {
+        lastState = state
+        Log.d(TAG, state)
     }
 
-    private val projectionCallback = object : MediaProjection.Callback() {
-        override fun onStop() {
-            setState("PROJ_STOPPED")
-            try { virtualDisplay?.release() } catch (_: Throwable) {}
-            virtualDisplay = null
-            try { onProjectionStopped?.invoke() } catch (t: Throwable) {
-                Log.e("CarromCapture", "Projection stop callback failed", t)
+    private val projectionCallback =
+        object : MediaProjection.Callback() {
+
+            override fun onStop() {
+                updateState("PROJ_STOPPED")
+
+                try {
+                    virtualDisplay?.release()
+                } catch (e: Exception) {
+                    Log.e(TAG, "VirtualDisplay release failed", e)
+                }
+
+                virtualDisplay = null
+
+                try {
+                    onProjectionStopped?.invoke()
+                } catch (e: Exception) {
+                    Log.e(TAG, "Projection stop callback failed", e)
+                }
             }
         }
-    }
 
     fun start(onFrameReady: (ImageReader) -> Unit) {
+
         if (width <= 0 || height <= 0 || dpi <= 0) {
-            setState("BAD_SIZE:${width}x${height}/$dpi")
+            updateState("BAD_SIZE")
             return
         }
 
-        if (captureThread == null) {
-            captureThread = HandlerThread("ProjectionCaptureThread").apply { start() }
-            captureHandler = Handler(captureThread!!.looper)
-        }
-
-        if (!callbackRegistered) {
-            try {
-                projection.registerCallback(projectionCallback, captureHandler)
-                callbackRegistered = true
-            } catch (t: Throwable) {
-                setState("CALLBACK_ERR:${t.javaClass.simpleName}")
-                Log.e("CarromCapture", "registerCallback failed", t)
-                return
-            }
-        }
-
-        reader.setOnImageAvailableListener({ ir ->
-            frameCount++
-            setState("FRAME:$frameCount")
-            try {
-                onFrameReady(ir)
-            } catch (t: Throwable) {
-                setState("FRAME_ERR:${t.javaClass.simpleName}")
-                Log.e("CarromCapture", "Frame callback failed", t)
-            }
-        }, captureHandler)
-
         try {
+            if (captureThread == null) {
+                captureThread =
+                    HandlerThread("ProjectionCaptureThread").apply {
+                        start()
+                    }
+
+                captureHandler =
+                    Handler(captureThread!!.looper)
+            }
+
+            if (!callbackRegistered) {
+                projection.registerCallback(
+                    projectionCallback,
+                    captureHandler
+                )
+
+                callbackRegistered = true
+            }
+
+            reader.setOnImageAvailableListener(
+                { imageReader ->
+
+                    frameCount++
+                    updateState("FRAME:$frameCount")
+
+                    try {
+                        onFrameReady(imageReader)
+                    } catch (e: Exception) {
+                        updateState(
+                            "FRAME_ERR:${e.javaClass.simpleName}"
+                        )
+                        Log.e(TAG, "Frame processing failed", e)
+                    }
+                },
+                captureHandler
+            )
+
             virtualDisplay?.release()
+
             virtualDisplay = projection.createVirtualDisplay(
                 "CarromCapture",
                 width,
@@ -98,20 +127,24 @@ class ProjectionCapture(
                 null,
                 captureHandler
             )
+
             if (virtualDisplay == null) {
-                setState("VD_NULL")
+                updateState("VD_NULL")
             } else {
-                setState("VD_OK:${width}x$height")
+                updateState("VD_OK:${width}x${height}")
             }
-        } catch (t: Throwable) {
-            setState("VD_ERR:${t.javaClass.simpleName}")
-            Log.e("CarromCapture", "createVirtualDisplay failed", t)
+
+        } catch (e: Exception) {
+            updateState("START_ERR:${e.javaClass.simpleName}")
+            Log.e(TAG, "Capture start failed", e)
         }
     }
 
     fun setSurface(surface: Surface?) {
+
         try {
             virtualDisplay?.release()
+
             virtualDisplay = projection.createVirtualDisplay(
                 "CarromCapture",
                 width,
@@ -122,26 +155,63 @@ class ProjectionCapture(
                 null,
                 captureHandler
             )
-            setState(if (virtualDisplay == null) "VD_NULL" else "VD_RESET_OK")
-        } catch (t: Throwable) {
-            setState("VD_RESET_ERR:${t.javaClass.simpleName}")
-            Log.e("CarromCapture", "setSurface failed", t)
+
+            updateState(
+                if (virtualDisplay == null) {
+                    "VD_NULL"
+                } else {
+                    "VD_RESET_OK"
+                }
+            )
+
+        } catch (e: Exception) {
+            updateState("SURFACE_ERR:${e.javaClass.simpleName}")
+            Log.e(TAG, "setSurface failed", e)
         }
     }
 
     fun stop() {
-        try { virtualDisplay?.release() } catch (_: Throwable) {}
+
+        try {
+            virtualDisplay?.release()
+        } catch (e: Exception) {
+            Log.e(TAG, "Display release failed", e)
+        }
+
         virtualDisplay = null
-        try { reader.setOnImageAvailableListener(null, null) } catch (_: Throwable) {}
-        try { reader.close() } catch (_: Throwable) {}
+
+        try {
+            reader.setOnImageAvailableListener(null, null)
+            reader.close()
+        } catch (e: Exception) {
+            Log.e(TAG, "Reader close failed", e)
+        }
+
         if (callbackRegistered) {
-            try { projection.unregisterCallback(projectionCallback) } catch (_: Throwable) {}
+            try {
+                projection.unregisterCallback(projectionCallback)
+            } catch (e: Exception) {
+                Log.e(TAG, "Callback unregister failed", e)
+            }
+
             callbackRegistered = false
         }
-        captureThread?.quitSafely()
+
+        try {
+            captureThread?.quitSafely()
+        } catch (e: Exception) {
+            Log.e(TAG, "Thread stop failed", e)
+        }
+
         captureThread = null
         captureHandler = null
-        try { projection.stop() } catch (_: Throwable) {}
-        setState("STOPPED")
+
+        try {
+            projection.stop()
+        } catch (e: Exception) {
+            Log.e(TAG, "Projection stop failed", e)
+        }
+
+        updateState("STOPPED")
     }
 }
