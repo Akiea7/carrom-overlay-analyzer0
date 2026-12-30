@@ -144,17 +144,22 @@ class OverlayService : Service() {
                     workerHandler.post {
                         try {
                             processFrame(image)
-                        } catch (t: Throwable) {
-                            android.util.Log.e("CarromOverlay", "processFrame failed", t)
-                            mainHandler.post {
-                                renderer?.detectorStatus = "AI: PROCESS_ERR:${t.javaClass.simpleName}"
-                                renderer?.invalidate()
-                            }
-                        } finally {
-                            try { image.close() } catch (_: Throwable) {}
-                            isDetecting = false
-                        }
-                    }
+                        
+} catch (t: Throwable) {
+    android.util.Log.e("CarromOverlay", "processFrame failed", t)
+
+    val details = generateSequence(t) { it.cause }
+        .take(4)
+        .joinToString(" <- ") {
+            "${it.javaClass.simpleName}: ${it.message ?: "No message"}"
+        }
+
+    mainHandler.post {
+        renderer?.detectorStatus = "AI: ${details.take(180)}"
+        renderer?.invalidate()
+    }
+}
+
                 }
                 mainHandler.post {
                     renderer?.detectorStatus = "AI: ${cap.lastState}"
