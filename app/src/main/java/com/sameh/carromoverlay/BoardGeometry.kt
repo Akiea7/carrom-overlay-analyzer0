@@ -1,11 +1,9 @@
-
 package com.sameh.carromoverlay
 
 import kotlin.math.abs
+import kotlin.math.acos
 import kotlin.math.atan2
 import kotlin.math.hypot
-import kotlin.math.max
-import kotlin.math.min
 
 data class Vec2(val x: Float, val y: Float)
 
@@ -29,6 +27,8 @@ data class ShotPath(
 
 object BoardGeometry {
 
+    // Yalla Ludo carrom board: four corner pockets only.
+    // Coordinates are normalized to the complete square board crop.
     val pockets = listOf(
         Vec2(0.055f, 0.055f),
         Vec2(0.945f, 0.055f),
@@ -38,69 +38,42 @@ object BoardGeometry {
 
     private const val MIN_EDGE = 0.035f
     private const val MAX_EDGE = 0.965f
-
     private const val SAFETY_MARGIN = 0.006f
-    private const val MIN_ANGLE = 5f
-    private const val MAX_ANGLE = 85f
+    private const val MAX_IMPACT_ANGLE = 82f
 
-    private fun add(a: Vec2, b: Vec2) =
-        Vec2(a.x + b.x, a.y + b.y)
-
-    private fun sub(a: Vec2, b: Vec2) =
-        Vec2(a.x - b.x, a.y - b.y)
-
-    private fun mul(a: Vec2, k: Float) =
-        Vec2(a.x * k, a.y * k)
-
-    private fun length(a: Vec2) =
-        hypot(a.x, a.y)
-
-    private fun distance(a: Vec2, b: Vec2) =
-        length(sub(a, b))
+    private fun add(a: Vec2, b: Vec2) = Vec2(a.x + b.x, a.y + b.y)
+    private fun sub(a: Vec2, b: Vec2) = Vec2(a.x - b.x, a.y - b.y)
+    private fun mul(a: Vec2, k: Float) = Vec2(a.x * k, a.y * k)
+    private fun length(a: Vec2) = hypot(a.x, a.y)
+    private fun distance(a: Vec2, b: Vec2) = length(sub(a, b))
 
     private fun unit(a: Vec2): Vec2? {
         val n = length(a)
-        return if (n < 0.00001f) null else mul(a, 1f / n)
+        return if (n < 1e-5f) null else mul(a, 1f / n)
     }
 
-    private fun inside(p: Vec2, margin: Float = 0f): Boolean {
-        return p.x >= MIN_EDGE + margin &&
-            p.x <= MAX_EDGE - margin &&
-            p.y >= MIN_EDGE + margin &&
-            p.y <= MAX_EDGE - margin
-    }
+    private fun inside(p: Vec2, margin: Float = 0f): Boolean =
+        p.x >= MIN_EDGE + margin && p.x <= MAX_EDGE - margin &&
+            p.y >= MIN_EDGE + margin && p.y <= MAX_EDGE - margin
 
     private fun angle(a: Vec2, b: Vec2): Float {
         val d = sub(b, a)
-        return Math.toDegrees(
-            atan2(d.y.toDouble(), d.x.toDouble())
-        ).toFloat()
+        return Math.toDegrees(atan2(d.y.toDouble(), d.x.toDouble())).toFloat()
     }
 
-    private fun pocketName(p: Vec2): String {
-        return when {
-            p.x < 0.5f && p.y < 0.5f -> "العلوي الأيسر"
-            p.x >= 0.5f && p.y < 0.5f -> "العلوي الأيمن"
-            p.x < 0.5f -> "السفلي الأيسر"
-            else -> "السفلي الأيمن"
-        }
+    private fun pocketName(p: Vec2): String = when {
+        p.x < 0.5f && p.y < 0.5f -> "العلوي الأيسر"
+        p.x >= 0.5f && p.y < 0.5f -> "العلوي الأيمن"
+        p.x < 0.5f -> "السفلي الأيسر"
+        else -> "السفلي الأيمن"
     }
 
-    private fun pointSegmentDistance(
-        p: Vec2,
-        a: Vec2,
-        b: Vec2
-    ): Float {
+    private fun pointSegmentDistance(p: Vec2, a: Vec2, b: Vec2): Float {
         val ab = sub(b, a)
         val denom = ab.x * ab.x + ab.y * ab.y
-
         if (denom < 1e-8f) return distance(p, a)
-
         val ap = sub(p, a)
-        val t = (
-            (ap.x * ab.x + ap.y * ab.y) / denom
-        ).coerceIn(0f, 1f)
-
+        val t = ((ap.x * ab.x + ap.y * ab.y) / denom).coerceIn(0f, 1f)
         return distance(p, add(a, mul(ab, t)))
     }
 
@@ -109,244 +82,114 @@ object BoardGeometry {
         b: Vec2,
         obstacles: List<Vec2>,
         clearance: Float,
-        ignoredIndex: Int = -1
+        ignoredIndex: Int
     ): Boolean {
-
         if (distance(a, b) < 0.001f) return false
-
         for (i in obstacles.indices) {
             if (i == ignoredIndex) continue
-
-            val d = pointSegmentDistance(
-                obstacles[i],
-                a,
-                b
-            )
-
-            if (d < clearance) return false
+            if (pointSegmentDistance(obstacles[i], a, b) < clearance) return false
         }
-
         return true
     }
 
-    private data class Candidate(
-        val path: ShotPath,
-        val targetIndex: Int
-    )
+    private data class Candidate(val path: ShotPath, val targetIndex: Int)
 
     fun computeShots(
         striker: Vec2,
         pieces: List<Piece>,
         maxResults: Int = 4,
-        targetColors: Set<PieceColor> =
-            setOf(PieceColor.BLACK, PieceColor.WHITE),
+        targetColors: Set<PieceColor> = setOf(PieceColor.BLACK, PieceColor.WHITE),
         pieceRadius: Float = 0.025f
     ): List<ShotPath> {
-
-        if (!inside(striker)) return emptyList()
-        if (pieces.isEmpty()) return emptyList()
-        if (maxResults <= 0) return emptyList()
+        if (!inside(striker) || pieces.isEmpty() || maxResults <= 0) return emptyList()
 
         val radius = pieceRadius.coerceIn(0.01f, 0.06f)
-
-        // Collision distance between two coin centres.
-        val collisionDistance =
-            radius * 2f + SAFETY_MARGIN
-
+        val collisionDistance = radius * 2f + SAFETY_MARGIN
         val eligible = pieces.withIndex().filter {
-            it.value.color in targetColors &&
-                inside(it.value.pos)
+            it.value.color in targetColors && inside(it.value.pos)
         }
-
         if (eligible.isEmpty()) return emptyList()
 
         val centers = pieces.map { it.pos }
         val candidates = mutableListOf<Candidate>()
 
         for ((targetIndex, targetPiece) in eligible) {
-
             val target = targetPiece.pos
-
-            // Do not calculate a shot to a coin overlapping the striker.
-            if (distance(striker, target) < collisionDistance) {
-                continue
-            }
+            if (distance(striker, target) < collisionDistance) continue
 
             for (pocket in pockets) {
+                // DIRECT SHOT. This is evaluated independently of bank shots.
+                val directDirection = unit(sub(pocket, target)) ?: continue
+                val directGhost = sub(target, mul(directDirection, collisionDistance))
 
-                val directDirection =
-                    unit(sub(pocket, target)) ?: continue
+                if (inside(directGhost, radius) &&
+                    clearSegment(striker, directGhost, centers, collisionDistance, targetIndex) &&
+                    clearSegment(target, pocket, centers, collisionDistance, targetIndex)
+                ) {
+                    val strikerDirection = unit(sub(directGhost, striker))
+                    if (strikerDirection != null) {
+                        val dot = (strikerDirection.x * directDirection.x +
+                            strikerDirection.y * directDirection.y).coerceIn(-1f, 1f)
+                        val impactAngle = Math.toDegrees(acos(dot.toDouble())).toFloat()
 
-                // Ghost-ball position: striker centre at impact.
-                val ghost = sub(
-                    target,
-                    mul(directDirection, collisionDistance)
-                )
+                        if (impactAngle <= MAX_IMPACT_ANGLE) {
+                            val strikeDistance = distance(striker, directGhost)
+                            val coinDistance = distance(target, pocket)
+                            val anglePenalty = impactAngle / 90f
+                            candidates += Candidate(
+                                ShotPath(
+                                    start = striker,
+                                    ghost = directGhost,
+                                    target = target,
+                                    pocket = pocket,
+                                    score = score(strikeDistance, coinDistance, anglePenalty, 0f),
+                                    kind = ShotKind.DIRECT,
+                                    angleDeg = angle(striker, directGhost),
+                                    confidencePct = confidence(strikeDistance, coinDistance, anglePenalty, false),
+                                    pocketName = pocketName(pocket),
+                                    typeLabel = "مباشر"
+                                ),
+                                targetIndex
+                            )
+                        }
+                    }
+                }
 
-                if (!inside(ghost, radius)) continue
-
-                // Striker travel must be clear.
-                if (!clearSegment(
-                        striker,
-                        ghost,
-                        centers,
-                        collisionDistance,
-                        targetIndex
-                    )
-                ) continue
-
-                // Target coin travel must be clear.
-                if (!clearSegment(
-                        target,
-                        pocket,
-                        centers,
-                        collisionDistance,
-                        targetIndex
-                    )
-                ) continue
-
-                val strikerDirection =
-                    unit(sub(ghost, striker)) ?: continue
-
-                // Impact direction should be reasonably aligned.
-                val dot = (
-                    strikerDirection.x * directDirection.x +
-                    strikerDirection.y * directDirection.y
-                ).coerceIn(-1f, 1f)
-
-                val impactAngle = Math.toDegrees(
-                    kotlin.math.acos(dot.toDouble())
-                ).toFloat()
-
-                if (impactAngle > MAX_ANGLE) continue
-
-                val strikeDistance = distance(striker, ghost)
-                val coinDistance = distance(target, pocket)
-
-                val anglePenalty =
-                    impactAngle / 90f
-
-                val score = calculateScore(
-                    strikeDistance,
-                    coinDistance,
-                    anglePenalty,
-                    0f
-                )
-
-                candidates += Candidate(
-                    ShotPath(
-                        start = striker,
-                        ghost = ghost,
-                        target = target,
-                        pocket = pocket,
-                        score = score,
-                        kind = ShotKind.DIRECT,
-                        angleDeg = angle(striker, ghost),
-                        confidencePct = confidence(
-                            strikeDistance,
-                            coinDistance,
-                            anglePenalty,
-                            false
-                        ),
-                        pocketName = pocketName(pocket),
-                        typeLabel = "مباشر"
-                    ),
-                    targetIndex
-                )
-
-                // One-cushion bank paths.
+                // BANK SHOTS are evaluated even when the direct route is blocked.
                 val mirrors = listOf(
-                    Triple(
-                        ShotKind.BANK_LEFT,
-                        Vec2(2f * MIN_EDGE - pocket.x, pocket.y),
-                        0
-                    ),
-                    Triple(
-                        ShotKind.BANK_RIGHT,
-                        Vec2(2f * MAX_EDGE - pocket.x, pocket.y),
-                        1
-                    ),
-                    Triple(
-                        ShotKind.BANK_TOP,
-                        Vec2(pocket.x, 2f * MIN_EDGE - pocket.y),
-                        2
-                    ),
-                    Triple(
-                        ShotKind.BANK_BOTTOM,
-                        Vec2(pocket.x, 2f * MAX_EDGE - pocket.y),
-                        3
-                    )
+                    Triple(ShotKind.BANK_LEFT, Vec2(2f * MIN_EDGE - pocket.x, pocket.y), 0),
+                    Triple(ShotKind.BANK_RIGHT, Vec2(2f * MAX_EDGE - pocket.x, pocket.y), 1),
+                    Triple(ShotKind.BANK_TOP, Vec2(pocket.x, 2f * MIN_EDGE - pocket.y), 2),
+                    Triple(ShotKind.BANK_BOTTOM, Vec2(pocket.x, 2f * MAX_EDGE - pocket.y), 3)
                 )
 
                 for ((kind, virtualPocket, wall) in mirrors) {
+                    val bounce = wallIntersection(target, virtualPocket, wall) ?: continue
 
-                    val bounce = wallIntersection(
-                        target,
-                        virtualPocket,
-                        wall
-                    ) ?: continue
-
-                    if (wall == 0 || wall == 1) {
-                        if (bounce.y < 0.12f ||
-                            bounce.y > 0.88f
-                        ) continue
+                    // Avoid the pocket-mouth corners where the cushion geometry is ambiguous.
+                    if (wall <= 1) {
+                        if (bounce.y < 0.12f || bounce.y > 0.88f) continue
                     } else {
-                        if (bounce.x < 0.12f ||
-                            bounce.x > 0.88f
-                        ) continue
+                        if (bounce.x < 0.12f || bounce.x > 0.88f) continue
                     }
 
-                    val bankDirection =
-                        unit(sub(bounce, target)) ?: continue
-
-                    val bankGhost = sub(
-                        target,
-                        mul(bankDirection, collisionDistance)
-                    )
-
+                    val bankDirection = unit(sub(bounce, target)) ?: continue
+                    val bankGhost = sub(target, mul(bankDirection, collisionDistance))
                     if (!inside(bankGhost, radius)) continue
 
-                    if (!clearSegment(
-                            striker,
-                            bankGhost,
-                            centers,
-                            collisionDistance,
-                            targetIndex
-                        )
-                    ) continue
+                    if (!clearSegment(striker, bankGhost, centers, collisionDistance, targetIndex)) continue
+                    if (!clearSegment(target, bounce, centers, collisionDistance, targetIndex)) continue
+                    if (!clearSegment(bounce, pocket, centers, collisionDistance, targetIndex)) continue
 
-                    if (!clearSegment(
-                            target,
-                            bounce,
-                            centers,
-                            collisionDistance,
-                            targetIndex
-                        )
-                    ) continue
+                    val strikerDirection = unit(sub(bankGhost, striker)) ?: continue
+                    val dot = (strikerDirection.x * bankDirection.x +
+                        strikerDirection.y * bankDirection.y).coerceIn(-1f, 1f)
+                    val impactAngle = Math.toDegrees(acos(dot.toDouble())).toFloat()
+                    if (impactAngle > MAX_IMPACT_ANGLE) continue
 
-                    if (!clearSegment(
-                            bounce,
-                            pocket,
-                            centers,
-                            collisionDistance,
-                            targetIndex
-                        )
-                    ) continue
-
-                    val strikeDistance =
-                        distance(striker, bankGhost)
-
-                    val coinDistance =
-                        distance(target, bounce) +
-                        distance(bounce, pocket)
-
-                    val score = calculateScore(
-                        strikeDistance,
-                        coinDistance,
-                        0.15f,
-                        0.20f
-                    )
-
+                    val strikeDistance = distance(striker, bankGhost)
+                    val coinDistance = distance(target, bounce) + distance(bounce, pocket)
+                    val anglePenalty = impactAngle / 90f
                     candidates += Candidate(
                         ShotPath(
                             start = striker,
@@ -354,15 +197,10 @@ object BoardGeometry {
                             target = target,
                             pocket = pocket,
                             targetBounce = bounce,
-                            score = score,
+                            score = score(strikeDistance, coinDistance, anglePenalty, 0.20f),
                             kind = kind,
                             angleDeg = angle(striker, bankGhost),
-                            confidencePct = confidence(
-                                strikeDistance,
-                                coinDistance,
-                                0.15f,
-                                true
-                            ),
+                            confidencePct = confidence(strikeDistance, coinDistance, anglePenalty, true),
                             pocketName = pocketName(pocket),
                             typeLabel = "ارتداد"
                         ),
@@ -374,75 +212,35 @@ object BoardGeometry {
 
         return candidates
             .sortedByDescending { it.path.score }
-            .distinctBy {
-                "${it.targetIndex}:${pocketIndex(it.path.pocket)}:${it.path.kind}"
-            }
+            .distinctBy { "${it.targetIndex}:${pocketIndex(it.path.pocket)}:${it.path.kind}" }
             .take(maxResults)
             .map { it.path }
     }
 
-    private fun calculateScore(
+    private fun score(
         strikeDistance: Float,
         coinDistance: Float,
         anglePenalty: Float,
         bankPenalty: Float
     ): Float {
-
-        val totalDistance =
-            strikeDistance + coinDistance
-
-        return 1f / (
-            0.15f +
-            totalDistance +
-            anglePenalty * 0.5f +
-            bankPenalty
-        )
+        return 1f / (0.15f + strikeDistance + coinDistance +
+            anglePenalty * 0.5f + bankPenalty)
     }
 
-    private fun pocketIndex(p: Vec2): Int {
-        return pockets.indexOfFirst {
-            distance(it, p) < 0.001f
-        }
-    }
+    private fun pocketIndex(p: Vec2): Int =
+        pockets.indexOfFirst { distance(it, p) < 0.001f }
 
-    private fun wallIntersection(
-        start: Vec2,
-        end: Vec2,
-        wall: Int
-    ): Vec2? {
-
+    private fun wallIntersection(start: Vec2, end: Vec2, wall: Int): Vec2? {
         val d = sub(end, start)
-
         val t = when (wall) {
-            0 -> {
-                if (abs(d.x) < 1e-6f) return null
-                (MIN_EDGE - start.x) / d.x
-            }
-
-            1 -> {
-                if (abs(d.x) < 1e-6f) return null
-                (MAX_EDGE - start.x) / d.x
-            }
-
-            2 -> {
-                if (abs(d.y) < 1e-6f) return null
-                (MIN_EDGE - start.y) / d.y
-            }
-
-            else -> {
-                if (abs(d.y) < 1e-6f) return null
-                (MAX_EDGE - start.y) / d.y
-            }
+            0 -> if (abs(d.x) < 1e-6f) return null else (MIN_EDGE - start.x) / d.x
+            1 -> if (abs(d.x) < 1e-6f) return null else (MAX_EDGE - start.x) / d.x
+            2 -> if (abs(d.y) < 1e-6f) return null else (MIN_EDGE - start.y) / d.y
+            else -> if (abs(d.y) < 1e-6f) return null else (MAX_EDGE - start.y) / d.y
         }
-
         if (t <= 0f || t >= 1f) return null
-
         val point = add(start, mul(d, t))
-
-        return if (
-            point.x in 0f..1f &&
-            point.y in 0f..1f
-        ) point else null
+        return if (point.x in 0f..1f && point.y in 0f..1f) point else null
     }
 
     private fun confidence(
@@ -451,17 +249,9 @@ object BoardGeometry {
         anglePenalty: Float,
         bank: Boolean
     ): Int {
-
-        val distancePenalty =
-            (strikeDistance + coinDistance) * 35f
-
+        val distancePenalty = (strikeDistance + coinDistance) * 35f
         val bankCost = if (bank) 12f else 0f
-
-        return (
-            95f -
-            distancePenalty -
-            anglePenalty * 30f -
-            bankCost
-        ).toInt().coerceIn(10, 90)
+        return (95f - distancePenalty - anglePenalty * 30f - bankCost)
+            .toInt().coerceIn(10, 90)
     }
 }
