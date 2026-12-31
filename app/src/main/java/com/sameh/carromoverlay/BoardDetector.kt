@@ -66,9 +66,20 @@ object BoardDetector {
     private val whiteUpper = Scalar(180.0, 40.0, 255.0)
 
     fun detect(frame: Bitmap, fallbackBoardRect: RectF, appContext: Context? = null): DetectedBoard? {
-        // Detect the wood-coloured board from each captured frame. Use the stored
-        // rectangle only if automatic board localisation is uncertain.
-        val boardRect = detectBoardRect(frame) ?: RectF(fallbackBoardRect)
+        // Yalla Ludo uses a square board placed in the middle of the portrait screen.
+        // The renderer supplies the calibrated normalized board rectangle. Do not
+        // redetect the tan playing surface every frame: that crops off the corner
+        // pockets and changes the coordinate system while pieces are being tracked.
+        val boardRect = RectF(
+            fallbackBoardRect.left.coerceIn(0f, 0.95f),
+            fallbackBoardRect.top.coerceIn(0f, 0.95f),
+            fallbackBoardRect.right.coerceIn(0.05f, 1f),
+            fallbackBoardRect.bottom.coerceIn(0.05f, 1f)
+        )
+        if (boardRect.width() < 0.2f || boardRect.height() < 0.2f) {
+            lastStatus = "BOARD_RECT_INVALID"
+            return null
+        }
         val left = (frame.width * boardRect.left).toInt().coerceIn(0, frame.width - 1)
         val top = (frame.height * boardRect.top).toInt().coerceIn(0, frame.height - 1)
         val right = (frame.width * boardRect.right).toInt().coerceIn(left + 1, frame.width)
@@ -90,14 +101,26 @@ object BoardDetector {
             lastStatus = "NO_CTX"
             null
         }
-        if (tfliteResult != null) {
-            if (roiBitmap != frame) roiBitmap.recycle()
-            return tfliteResult
+        val cvResult = try {
+            // The green striker in Yalla Ludo can be missed by the trained detector.
+            // Run the colour fallback as a striker supplement, not as a replacement
+            // for the model's piece classifications.
+            detectWithOpenCv(roiBitmap, boardRect)
+        } catch (t: Throwable) {
+            lastStatus = "CV_ERR:${t.javaClass.simpleName}"
+            null
+        } finally {
+            if (roiBitmap != frame && !roiBitmap.isRecycled) roiBitmap.recycle()
         }
 
-        val fallback = detectWithOpenCv(roiBitmap, boardRect)
-        if (roiBitmap != frame) roiBitmap.recycle()
-        return fallback
+        if (tfliteResult != null) {
+            val striker = tfliteResult.striker ?: cvResult?.striker
+            val pieces = tfliteResult.pieces
+            lastStatus = "TFLITE:${pieces.size}" + if (striker != null && tfliteResult.striker == null) "+CV_STRIKER" else ""
+            return DetectedBoard(striker, pieces, RectF(boardRect))
+        }
+
+        return cvResult
     }
 
     private fun detectBoardRect(frame: Bitmap): RectF? {
@@ -182,8 +205,13 @@ object BoardDetector {
 
     private fun detectWithTflite(roi: Bitmap, context: Context, boardRect: RectF): DetectedBoard? {
         val interp = getInterpreter(context) ?: return null
-        val inputShape = interp.getInputTensor(0).shape()
-        if (inputShape.size != 4 || inputShape[3] != 3) {
+        val inputTensor = interp.getInputTensor(0)
+        val inputShape = inputTensor.shape()
+        if (inputTensor.dataType().toString() != "FLOAT32") {
+            lastStatus = "INPUT_DTYPE:${inputTensor.dataType()}"
+            return null
+        }
+        if (inputShape.size != 4 || inputShape[0] != 1 || inputShape[3] != 3) {
             lastStatus = "INPUT_SHAPE_ERR"
             return null
         }
@@ -193,18 +221,28 @@ object BoardDetector {
         val inputBuf = bitmapToInputBuffer(scaled)
         if (scaled != roi) scaled.recycle()
 
-        val outShape = interp.getOutputTensor(0).shape()
-        if (outShape.size != 3) {
-            lastStatus = "SHAPE_ERR"
+        val outputTensor = interp.getOutputTensor(0)
+        val outShape = outputTensor.shape()
+        if (outputTensor.dataType().toString() != "FLOAT32") {
+            lastStatus = "OUTPUT_DTYPE:${outputTensor.dataType()}"
+            return null
+        }
+        if (outShape.size != 3 || outShape[0] != 1) {
+            lastStatus = "SHAPE_ERR:${outShape.contentToString()}"
             return null
         }
         val dim1 = outShape[1]
         val dim2 = outShape[2]
+        val channelFirst = dim1 == (4 + NUM_CLASSES) && dim2 > dim1
+        val channelLast = dim2 == (4 + NUM_CLASSES) && dim1 > dim2
+        if (!channelFirst && !channelLast) {
+            lastStatus = "LAYOUT_ERR:${outShape.contentToString()}"
+            return null
+        }
         val output = Array(1) { Array(dim1) { FloatArray(dim2) } }
         interp.run(inputBuf, output)
 
         val candidates = mutableListOf<BoxCand>()
-        val channelFirst = dim1 == (4 + NUM_CLASSES) && dim2 > dim1
         val numBoxes = if (channelFirst) dim2 else dim1
 
         for (i in 0 until numBoxes) {
@@ -262,15 +300,18 @@ object BoardDetector {
         lastStatus = "TFLITE:${kept.size}"
         if (kept.isEmpty()) return null
 
-        var strikerPos: Vec2? = null
+        val bestStriker = kept.filter { it.clsId == 2 }.maxByOrNull { it.score }
+        val strikerPos = bestStriker?.let {
+            Vec2((it.x1 + it.x2) * 0.5f, (it.y1 + it.y2) * 0.5f)
+        }
         val pieces = mutableListOf<Piece>()
 
         for (b in kept) {
-            val pt = Vec2(((b.x1 + b.x2) * 0.5f), ((b.y1 + b.y2) * 0.5f))
+            val pt = Vec2((b.x1 + b.x2) * 0.5f, (b.y1 + b.y2) * 0.5f)
             when (b.clsId) {
                 0 -> pieces += Piece(pt, PieceColor.BLACK)
                 1 -> pieces += Piece(pt, PieceColor.RED)
-                2 -> if (strikerPos == null || b.score > 0.5f) strikerPos = pt
+                2 -> Unit
                 3 -> pieces += Piece(pt, PieceColor.WHITE)
             }
         }
@@ -361,9 +402,9 @@ object BoardDetector {
         hsv.release()
         mStriker.release(); mBlack.release(); mWhite.release()
 
-        val striker = strikerPts.firstOrNull()?.let {
-            Vec2((it.x / w).toFloat(), (it.y / h).toFloat())
-        }
+        val striker = strikerPts
+            .map { Vec2((it.x / w).toFloat(), (it.y / h).toFloat()) }
+            .minByOrNull { minOf(kotlin.math.abs(it.y - 0.18f), kotlin.math.abs(it.y - 0.82f)) }
 
         val pieces = mutableListOf<Piece>()
         pieces += blackPts.map { Piece(Vec2((it.x / w).toFloat(), (it.y / h).toFloat()), PieceColor.BLACK) }
@@ -382,23 +423,31 @@ object BoardDetector {
     private fun findCenters(mask: Mat, minArea: Double, maxArea: Double, minCirc: Double): List<Point> {
         val contours = mutableListOf<MatOfPoint>()
         val hierarchy = Mat()
-        Imgproc.findContours(mask, contours, hierarchy, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
-        hierarchy.release()
         val out = mutableListOf<Point>()
-        for (c in contours) {
-            val area = Imgproc.contourArea(c)
-            if (area < minArea || area > maxArea) continue
-            val c2f = MatOfPoint2f(*c.toArray())
-            val per = Imgproc.arcLength(c2f, true)
-            if (per < 1e-3) continue
-            val circularity = 4 * PI * area / (per * per)
-            if (circularity < minCirc) continue
-            val mom = Imgproc.moments(c2f)
-            if (mom.m00 < 1e-3) continue
-            out.add(Point(mom.m10 / mom.m00, mom.m01 / mom.m00))
-            c2f.release()
+        try {
+            Imgproc.findContours(mask, contours, hierarchy, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
+            for (contour in contours) {
+                val area = Imgproc.contourArea(contour)
+                if (area < minArea || area > maxArea) continue
+
+                val contour2f = MatOfPoint2f(*contour.toArray())
+                try {
+                    val perimeter = Imgproc.arcLength(contour2f, true)
+                    if (perimeter < 1e-3) continue
+                    val circularity = 4.0 * PI * area / (perimeter * perimeter)
+                    if (circularity < minCirc) continue
+
+                    val moments = Imgproc.moments(contour2f)
+                    if (moments.m00 < 1e-3) continue
+                    out.add(Point(moments.m10 / moments.m00, moments.m01 / moments.m00))
+                } finally {
+                    contour2f.release()
+                }
+            }
+        } finally {
+            hierarchy.release()
+            contours.forEach { it.release() }
         }
-        for (c in contours) c.release()
         return out
     }
 }
